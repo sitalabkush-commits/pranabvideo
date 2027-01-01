@@ -1,0 +1,501 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Pronab Video - personal AI video maker
+
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+  DailyJobLimit:
+    Type: String
+    Default: '10'
+    Description: Safety limit of videos per user per day
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    Timeout: 30
+    MemorySize: 512
+    Environment:
+      Variables:
+        JOBS_TABLE: !Ref JobsTable
+        USERS_TABLE: !Ref UsersTable
+        ASSETS_BUCKET: !Ref AssetsBucket
+        GOOGLE_TTS_SECRET: pronab-video/google-tts-key
+        PEXELS_SECRET: pronab-video/pexels-api-key
+        DAILY_JOB_LIMIT: !Ref DailyJobLimit
+
+Resources:
+  # ---- Storage ----
+  AssetsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'pronab-video-assets-${AWS::AccountId}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: delete-uploaded-photos-after-1-day
+            Status: Enabled
+            Prefix: uploads/
+            ExpirationInDays: 1
+          - Id: delete-temp-files-after-1-day
+            Status: Enabled
+            Prefix: audio/
+            ExpirationInDays: 1
+          - Id: delete-temp-images-after-1-day
+            Status: Enabled
+            Prefix: images/
+            ExpirationInDays: 1
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: ['GET', 'PUT']
+            AllowedOrigins: ['*']
+            MaxAge: 3600
+
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: pronab-video-jobs
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: N
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: user_id_created_at
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: pronab-video-users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+
+  # ---- Cognito (no open sign up: users are created by hand) ----
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: pronab-video-users
+      UsernameAttributes: ['email']
+      AutoVerifiedAttributes: ['email']
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Schema:
+        - Name: name
+          AttributeDataType: String
+          Mutable: true
+          Required: false
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: false
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: pronab-video-web
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      GenerateSecret: false
+
+  # ---- Layers ----
+  FFmpegLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: pronab-video-ffmpeg
+      Description: Static ffmpeg and ffprobe in bin, fonts in fonts (run scripts/fetch_layer_files.sh first)
+      ContentUri: backend/layers/ffmpeg/
+      CompatibleRuntimes: [python3.12]
+      CompatibleArchitectures: [arm64]
+      RetentionPolicy: Retain
+
+  CommonLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: pronab-video-common
+      ContentUri: backend/layer_common/
+      CompatibleRuntimes: [python3.12]
+      CompatibleArchitectures: [arm64]
+      RetentionPolicy: Retain
+
+  # ---- Pipeline Lambdas ----
+  ValidateFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/validate/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+
+  ScriptFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/script/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Timeout: 300
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: '*'
+
+  QualityGateFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/quality_gate/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Timeout: 300
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: '*'
+
+  TtsFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/tts/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Timeout: 120
+      Policies:
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource:
+              - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:pronab-video/google-tts-key-*'
+
+  VisualFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/visual/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Timeout: 180
+      MemorySize: 1024
+      Policies:
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: '*'
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource:
+              - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:pronab-video/pexels-api-key-*'
+
+  AssembleFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/assemble/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer, !Ref FFmpegLayer]
+      Timeout: 900
+      MemorySize: 3072
+      EphemeralStorage:
+        Size: 10240
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+
+  FinalCheckFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/final_check/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer, !Ref FFmpegLayer]
+      Timeout: 120
+      MemorySize: 1024
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+
+  FinalizeFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/finalize/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Timeout: 60
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+
+  MarkFailedFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/mark_failed/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+
+  # ---- API Lambdas ----
+  MeFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/me/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/me
+            Method: GET
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref UsersTable}
+
+  UploadsFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/uploads/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/uploads
+            Method: POST
+      Policies:
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+
+  CreateJobFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/create_job/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref PronabStateMachine
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/jobs
+            Method: POST
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - DynamoDBCrudPolicy: {TableName: !Ref UsersTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+        - StepFunctionsExecutionPolicy: {StateMachineName: !GetAtt PronabStateMachine.Name}
+
+  ListJobsFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/list_jobs/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/jobs
+            Method: GET
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+
+  GetJobFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/get_job/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/jobs/{id}
+            Method: GET
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+
+  UsageFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/lambdas/usage/
+      Handler: handler.handler
+      Layers: [!Ref CommonLayer]
+      Timeout: 30
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/usage
+            Method: GET
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - S3CrudPolicy: {BucketName: !Ref AssetsBucket}
+
+  # ---- Step Functions ----
+  PronabStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: pronab-video-pipeline
+      DefinitionUri: statemachine.asl.json
+      DefinitionSubstitutions:
+        ValidateFnArn: !GetAtt ValidateFn.Arn
+        ScriptFnArn: !GetAtt ScriptFn.Arn
+        QualityGateFnArn: !GetAtt QualityGateFn.Arn
+        TtsFnArn: !GetAtt TtsFn.Arn
+        VisualFnArn: !GetAtt VisualFn.Arn
+        AssembleFnArn: !GetAtt AssembleFn.Arn
+        FinalCheckFnArn: !GetAtt FinalCheckFn.Arn
+        FinalizeFnArn: !GetAtt FinalizeFn.Arn
+        MarkFailedFnArn: !GetAtt MarkFailedFn.Arn
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref ValidateFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref ScriptFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref QualityGateFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref TtsFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref VisualFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref AssembleFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref FinalCheckFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref FinalizeFn}
+        - LambdaInvokePolicy: {FunctionName: !Ref MarkFailedFn}
+
+  # ---- API Gateway ----
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Stage
+      Auth:
+        DefaultAuthorizer: Cognito
+        Authorizers:
+          Cognito:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
+              audience: [!Ref UserPoolClient]
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: ['GET', 'POST', 'OPTIONS']
+        AllowHeaders: ['Content-Type', 'Authorization']
+
+  # ---- Frontend: private S3 bucket behind CloudFront (origin access control) ----
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'pronab-video-web-${AWS::AccountId}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub 'pronab-video-oac-${AWS::StackName}'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: Pronab Video
+        DefaultRootObject: index.html
+        Origins:
+          - Id: S3Origin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+        HttpVersion: http2
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${FrontendBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}'
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}'
+  Region:
+    Value: !Ref AWS::Region
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  FrontendUrl:
+    Value: !Sub 'https://${CloudFrontDistribution.DomainName}'
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+  DistributionId:
+    Value: !Ref CloudFrontDistribution
+  AssetsBucketName:
+    Value: !Ref AssetsBucket

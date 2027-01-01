@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1f4b">
+<title>Pronab Video</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Splash: the first thing shown -->
+<div id="splash" aria-label="Pronab Video">
+  <div id="particles"></div>
+  <div class="splash-inner">
+    <svg id="logo" viewBox="0 0 120 120" width="150" height="150" aria-hidden="true">
+      <defs>
+        <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="3.5" result="b"/>
+          <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+      </defs>
+      <circle class="draw ring" cx="60" cy="60" r="50" filter="url(#glow)"/>
+      <path class="draw tri" d="M47 38 L86 60 L47 82 Z" filter="url(#glow)"/>
+      <path class="fill-tri" d="M47 38 L86 60 L47 82 Z"/>
+    </svg>
+    <h1 id="splash-name" class="name" aria-label="Pronab Video"></h1>
+    <div id="splash-bn" class="name-bn">প্রণব ভিডিও</div>
+  </div>
+</div>
+
+<!-- Login -->
+<main id="login" class="screen hidden">
+  <div class="login-card card">
+    <div class="brand">Pronab Video</div>
+    <p class="muted">Sign in to continue</p>
+    <label>Email<input id="l-email" type="email" autocomplete="username"></label>
+    <label>Password<input id="l-pass" type="password" autocomplete="current-password"></label>
+    <label id="l-new-wrap" class="hidden">Choose a new password<input id="l-new" type="password" autocomplete="new-password"></label>
+    <button id="l-btn" class="btn primary">Sign in</button>
+    <p id="l-err" class="error"></p>
+  </div>
+</main>
+
+<!-- App -->
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="brand small">Pronab Video</div>
+    <button id="logout" class="link">Sign out</button>
+  </header>
+
+  <main id="view-create" class="screen">
+    <h2 id="greeting" class="greeting"></h2>
+    <form id="create-form" class="card">
+      <label>Topic or niche<input id="f-topic" type="text" placeholder="For example: a haunted old house"></label>
+      <label>Your own story (optional)
+        <textarea id="f-story" rows="4" placeholder="Write a story here and the video is made from it. Leave empty and AI writes one."></textarea>
+      </label>
+      <div class="row2">
+        <label>Language
+          <select id="f-lang"><option value="bn">Bengali</option><option value="hi">Hindi</option><option value="en">English</option></select>
+        </label>
+        <label>Voice
+          <select id="f-voice"><option value="female">Female</option><option value="male">Male</option></select>
+        </label>
+      </div>
+      <label>Duration: <b id="f-dur-out">40</b> seconds
+        <input id="f-dur" type="range" min="25" max="60" value="40">
+      </label>
+      <label>Tone
+        <select id="f-tone">
+          <option value="energetic">Energetic</option><option value="calm">Calm</option>
+          <option value="emotional">Emotional</option><option value="funny">Funny</option>
+          <option value="suspense">Suspense</option>
+        </select>
+      </label>
+      <div class="toggles">
+        <label class="switch"><input id="f-subs" type="checkbox" checked><span>Subtitles</span></label>
+        <label class="switch"><input id="f-hook" type="checkbox" checked><span>Hook</span></label>
+        <label class="switch"><input id="f-music" type="checkbox" checked><span>Music</span></label>
+      </div>
+
+      <fieldset>
+        <legend>Quality</legend>
+        <div class="seg">
+          <label><input type="radio" name="ql" value="premium" checked><span>Premium</span></label>
+          <label><input type="radio" name="ql" value="economy"><span>Economy</span></label>
+        </div>
+        <p class="muted small">Premium gives better writing and images, and costs more.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Colour style</legend>
+        <div class="seg">
+          <label><input type="radio" name="cs" value="normal" checked><span>Normal</span></label>
+          <label><input type="radio" name="cs" value="bw"><span>Black and white</span></label>
+          <label><input type="radio" name="cs" value="custom"><span>My colours</span></label>
+        </div>
+        <div id="cs-custom" class="hidden colors">
+          <input type="color" id="c1" value="#0b1f4b"><input type="color" id="c2" value="#2f80ed">
+          <input type="color" id="c3" value="#ffffff"><label class="inline"><input type="checkbox" id="c3on"> use 3rd colour</label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Scene images</legend>
+        <div class="seg">
+          <label><input type="radio" name="im" value="photo" checked><span>Photo style</span></label>
+          <label><input type="radio" name="im" value="generated"><span>Generated scenes</span></label>
+          <label><input type="radio" name="im" value="stock"><span>Stock photos</span></label>
+        </div>
+        <p class="muted small">Photo style keeps real faces exactly and costs less. <a href="https://www.pexels.com" target="_blank" rel="noopener">Stock photos from Pexels</a>.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Photos (optional)</legend>
+        <p class="muted small">Only use your own photos or photos of people who agree.</p>
+        <div class="photo-box">
+          <div class="pb-title">Place photo</div>
+          <input id="place-file" type="file" accept="image/jpeg,image/png,image/webp">
+          <img id="place-prev" class="prev hidden" alt="">
+        </div>
+        <div id="chars"></div>
+        <button type="button" id="add-char" class="btn ghost">Add character</button>
+      </fieldset>
+
+      <button id="make-btn" class="btn primary" type="submit">Make video</button>
+      <p id="f-msg" class="msg"></p>
+    </form>
+    <section id="progress" class="card hidden">
+      <div class="prog-title" id="prog-title">Working</div>
+      <div class="bar"><div id="bar-fill"></div></div>
+      <p id="prog-msg" class="muted"></p>
+      <div id="prog-result"></div>
+    </section>
+  </main>
+
+  <main id="view-usage" class="screen hidden">
+    <h2 class="greeting">Usage</h2>
+    <div class="stats">
+      <div class="card stat"><div class="n" id="u-total">0</div><div class="l">Total videos</div></div>
+      <div class="card stat"><div class="n" id="u-month">0</div><div class="l">This month</div></div>
+    </div>
+    <div class="card">
+      <div class="l">Estimated cost (not the real bill)</div>
+      <div class="cost"><span id="u-cost">0</span> total, <span id="u-per">0</span> per video</div>
+    </div>
+    <div id="u-list"></div>
+  </main>
+
+  <nav class="bottom">
+    <button id="nav-create" class="active">Create</button>
+    <button id="nav-usage">Usage</button>
+  </nav>
+</div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,244 @@
+{
+  "Comment": "Pronab Video generation pipeline",
+  "StartAt": "Validate",
+  "States": {
+    "Validate": {
+      "Type": "Task",
+      "Resource": "${ValidateFnArn}",
+      "ResultPath": "$.validate",
+      "Next": "WriteScript",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ]
+    },
+    "WriteScript": {
+      "Type": "Task",
+      "Resource": "${ScriptFnArn}",
+      "Parameters": {
+        "job_id.$": "$.job_id"
+      },
+      "ResultPath": "$.script",
+      "Next": "QualityGate",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ]
+    },
+    "QualityGate": {
+      "Type": "Task",
+      "Resource": "${QualityGateFnArn}",
+      "Parameters": {
+        "job_id.$": "$.job_id",
+        "script_key.$": "$.script.script_key"
+      },
+      "ResultPath": "$.quality",
+      "Next": "CheckQuality",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ]
+    },
+    "CheckQuality": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.quality.pass",
+          "BooleanEquals": true,
+          "Next": "GenerateAssets"
+        }
+      ],
+      "Default": "WriteScript"
+    },
+    "GenerateAssets": {
+      "Type": "Map",
+      "ItemsPath": "$.quality.scenes",
+      "MaxConcurrency": 3,
+      "ResultPath": "$.assets",
+      "Iterator": {
+        "StartAt": "VoiceAndVisual",
+        "States": {
+          "VoiceAndVisual": {
+            "Type": "Parallel",
+            "End": true,
+            "Branches": [
+              {
+                "StartAt": "TTS",
+                "States": {
+                  "TTS": {
+                    "Type": "Task",
+                    "Resource": "${TtsFnArn}",
+                    "Retry": [
+                      {
+                        "ErrorEquals": [
+                          "States.TaskFailed"
+                        ],
+                        "IntervalSeconds": 3,
+                        "MaxAttempts": 2,
+                        "BackoffRate": 2
+                      }
+                    ],
+                    "End": true
+                  }
+                }
+              },
+              {
+                "StartAt": "Visual",
+                "States": {
+                  "Visual": {
+                    "Type": "Task",
+                    "Resource": "${VisualFnArn}",
+                    "Retry": [
+                      {
+                        "ErrorEquals": [
+                          "States.TaskFailed"
+                        ],
+                        "IntervalSeconds": 3,
+                        "MaxAttempts": 2,
+                        "BackoffRate": 2
+                      }
+                    ],
+                    "End": true
+                  }
+                }
+              }
+            ],
+            "ResultSelector": {
+              "audio_key.$": "$[0].audio_key",
+              "image_key.$": "$[1].image_key",
+              "generated.$": "$[1].generated"
+            }
+          }
+        }
+      },
+      "Next": "Assemble",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ]
+    },
+    "Assemble": {
+      "Type": "Task",
+      "Resource": "${AssembleFnArn}",
+      "Parameters": {
+        "job_id.$": "$.job_id",
+        "scenes.$": "$.assets"
+      },
+      "ResultPath": "$.assemble",
+      "Next": "FinalCheck",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ]
+    },
+    "FinalCheck": {
+      "Type": "Task",
+      "Resource": "${FinalCheckFnArn}",
+      "Parameters": {
+        "job_id.$": "$.job_id"
+      },
+      "ResultPath": "$.check",
+      "Next": "CheckFinal",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ]
+    },
+    "CheckFinal": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.check.valid",
+          "BooleanEquals": true,
+          "Next": "Finalize"
+        }
+      ],
+      "Default": "SetCheckError"
+    },
+    "Finalize": {
+      "Type": "Task",
+      "Resource": "${FinalizeFnArn}",
+      "Parameters": {
+        "job_id.$": "$.job_id"
+      },
+      "ResultPath": "$.final",
+      "End": true,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ]
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "${MarkFailedFnArn}",
+      "Parameters": {
+        "job_id.$": "$.job_id",
+        "error.$": "$.error"
+      },
+      "End": true
+    },
+    "SetCheckError": {
+      "Type": "Pass",
+      "Result": {
+        "Error": "final check failed"
+      },
+      "ResultPath": "$.error",
+      "Next": "MarkFailed"
+    }
+  }
+}

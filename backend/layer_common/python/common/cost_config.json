@@ -1,0 +1,14 @@
+{
+  "_note": "Editable numbers for the ESTIMATED cost shown on the Usage screen. Not the real bill.",
+  "currency": "INR",
+  "usd_to_inr": 86.0,
+  "tts_usd_per_character": 3e-05,
+  "bedrock_script_usd_per_call": 0.002,
+  "bedrock_image_usd_per_generated_image": 0.039,
+  "bedrock_image_input_usd_per_photo": 0.0004,
+  "lambda_and_stepfunctions_fixed_inr": 1.5,
+  "premium": {
+    "bedrock_script_usd_per_call": 0.02,
+    "bedrock_image_usd_per_generated_image": 0.14
+  }
+}
