@@ -1,0 +1,56 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android.yml', 'frontend/icons/**']
+
+env:
+  SITE_URL: https://d3b3gm2tjtqbhv.cloudfront.net
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Create Android project
+        run: |
+          mkdir -p app/www
+          cd app
+          echo '<!doctype html><title>Pranab Video</title>' > www/index.html
+          cat > capacitor.config.json <<JSON
+          {
+            "appId": "com.pranab.video",
+            "appName": "Pranab Video",
+            "webDir": "www",
+            "server": { "url": "$SITE_URL" }
+          }
+          JSON
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/android@7
+          npm install -D @capacitor/cli@7
+          npx cap add android
+      - name: Set app icon
+        run: |
+          RES=app/android/app/src/main/res
+          rm -rf $RES/mipmap-anydpi-v26
+          for d in $RES/mipmap-*; do
+            cp frontend/icons/icon-192.png $d/ic_launcher.png
+            cp frontend/icons/icon-192.png $d/ic_launcher_round.png
+          done
+      - name: Build APK
+        run: |
+          cd app/android
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pranab-video-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
